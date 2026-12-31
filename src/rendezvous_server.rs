@@ -31,7 +31,7 @@ use hbb_common::{
     AddrMangle, ResultType,
 };
 use ipnetwork::Ipv4Network;
-use sodiumoxide::crypto::sign;
+use sodiumoxide::crypto::{box_, secretbox, sign};
 use std::{
     collections::{HashMap, VecDeque},
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
@@ -51,7 +51,8 @@ const REG_TIMEOUT: i64 = 30_000;
 type TcpStreamSink = SplitSink<Framed<TcpStream, BytesCodec>, Bytes>;
 type WsSink = SplitSink<tokio_tungstenite::WebSocketStream<TcpStream>, tungstenite::Message>;
 enum Sink {
-    TcpStream(TcpStreamSink),
+    /// With the secretbox state once the client completed the key exchange (Livemotion).
+    TcpStream(TcpStreamSink, Option<hbb_common::tcp::Encrypt>),
     Ws(WsSink),
 }
 type Sender = mpsc::UnboundedSender<Data>;
@@ -185,6 +186,7 @@ impl RendezvousServer {
     ) -> ResultType<()> {
         let (key, sk) = Self::get_server_sk(key)?;
         init_client_ip_config()?;
+        crate::hub_auth::spawn_api();
         let nat_port = port - 1;
         let ws_port = port + 2;
         let pm = PeerMap::new().await?;
@@ -605,6 +607,18 @@ impl RendezvousServer {
                     if let Some(sink) = sink.take() {
                         self.tcp_punch.lock().await.insert(try_into_v4(addr), sink);
                     }
+                    if let Err(reason) =
+                        crate::hub_auth::authorize(&rf.token, &rf.id, addr, "relay").await
+                    {
+                        let mut msg_out = RendezvousMessage::new();
+                        msg_out.set_relay_response(RelayResponse {
+                            uuid: rf.uuid.clone(),
+                            refuse_reason: reason,
+                            ..Default::default()
+                        });
+                        self.send_to_tcp(msg_out, addr).await;
+                        return true;
+                    }
                     if let Some(peer) = self.pm.get_in_memory(&rf.id).await {
                         let mut msg_out = RendezvousMessage::new();
                         msg_out.set_request_relay(relay_request_for_peer(rf, addr));
@@ -804,6 +818,14 @@ impl RendezvousServer {
             });
             return Ok((msg_out, None));
         }
+        if let Err(reason) = crate::hub_auth::authorize(&ph.token, &ph.id, addr, "connect").await {
+            let mut msg_out = RendezvousMessage::new();
+            msg_out.set_punch_hole_response(PunchHoleResponse {
+                other_failure: reason,
+                ..Default::default()
+            });
+            return Ok((msg_out, None));
+        }
         let id = ph.id;
         // punch hole request from A, relay to B,
         // check if in same intranet first,
@@ -931,7 +953,11 @@ impl RendezvousServer {
         if let Some(sink) = sink.as_mut() {
             if let Ok(bytes) = msg.write_to_bytes() {
                 match sink {
-                    Sink::TcpStream(s) => {
+                    Sink::TcpStream(s, enc) => {
+                        let bytes = match enc.as_mut() {
+                            Some(e) => e.enc(&bytes),
+                            None => bytes,
+                        };
                         allow_err!(s.send(Bytes::from(bytes)).await);
                     }
                     Sink::Ws(ws) => {
@@ -1293,9 +1319,67 @@ impl RendezvousServer {
         } else {
             let mut framed = Framed::new(stream, BytesCodec::new());
             framed.codec_mut().set_max_packet_length(*MAX_MESSAGE);
-            let (a, mut b) = framed.split();
-            sink = Some(Sink::TcpStream(a));
-            while let Ok(Some(Ok(bytes))) = timeout(30_000, b.next()).await {
+            let (mut a, mut b) = framed.split();
+            // Livemotion: the server half of the client's `secure_tcp` (version 0). Clients
+            // that don't want it skip the KeyExchange (`get_next_nonkeyexchange_msg`).
+            let kx = match self.inner.sk.as_ref() {
+                Some(sk) => {
+                    let (mut pk, esk) = box_::gen_keypair();
+                    // A set high bit would ask for signed parameters; X25519 ignores the bit.
+                    pk.0[31] &= 0x7f;
+                    let mut msg = RendezvousMessage::new();
+                    msg.set_key_exchange(KeyExchange {
+                        keys: vec![sign::sign(&pk.0, sk).into()],
+                        ..Default::default()
+                    });
+                    match msg.write_to_bytes() {
+                        Ok(b) => a.send(Bytes::from(b)).await.ok().map(|_| (pk, esk)),
+                        _ => None,
+                    }
+                }
+                None => None,
+            };
+            let mut kx = kx;
+            let mut dec: Option<hbb_common::tcp::Encrypt> = None;
+            sink = Some(Sink::TcpStream(a, None));
+            while let Ok(Some(Ok(mut bytes))) = timeout(30_000, b.next()).await {
+                if let Some(d) = dec.as_mut() {
+                    if d.dec(&mut bytes).is_err() {
+                        log::warn!("Drop connection from {addr}: decryption error");
+                        break;
+                    }
+                } else if let Some((pk, esk)) = kx.take() {
+                    if let Ok(RendezvousMessage {
+                        union: Some(rendezvous_message::Union::KeyExchange(ex)),
+                        ..
+                    }) = RendezvousMessage::parse_from_bytes(&bytes)
+                    {
+                        let _ = pk;
+                        if ex.keys.len() != 2 || ex.keys[0].len() != box_::PUBLICKEYBYTES {
+                            log::warn!("Drop connection from {addr}: bad key exchange");
+                            break;
+                        }
+                        let mut their = [0u8; box_::PUBLICKEYBYTES];
+                        their.copy_from_slice(&ex.keys[0]);
+                        let nonce = box_::Nonce([0u8; box_::NONCEBYTES]);
+                        let Ok(key) = box_::open(&ex.keys[1], &nonce, &box_::PublicKey(their), &esk)
+                        else {
+                            log::warn!("Drop connection from {addr}: key exchange failed");
+                            break;
+                        };
+                        let Some(key) = secretbox::Key::from_slice(&key) else {
+                            break;
+                        };
+                        dec = Some(hbb_common::tcp::Encrypt::new(key.clone()));
+                        match sink.as_mut() {
+                            Some(Sink::TcpStream(_, enc)) => {
+                                *enc = Some(hbb_common::tcp::Encrypt::new(key));
+                            }
+                            _ => break,
+                        }
+                        continue;
+                    }
+                }
                 if !self.handle_tcp(&bytes, &mut sink, addr, key, ws).await {
                     break;
                 }

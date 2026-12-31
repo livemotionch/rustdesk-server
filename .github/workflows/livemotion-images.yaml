@@ -1,0 +1,108 @@
+# Livemotion's images of this repository, public on GHCR (lm-infra: docs/build-and-images.md).
+#
+#   ghcr.io/livemotionch/rustdesk-server
+#
+#   push to livemotion              :git-<sha7>, :livemotion
+#   tag v<upstream>-lm.<N>     :<upstream>-lm.<N>, never pushed twice
+#   pull request to livemotion   build only
+#
+# Tests stay minimal: the build, then a smoke start of the image (no unit tests).
+# Upstream's workflow (build.yaml) are disabled in this fork.
+name: Livemotion images
+
+on:
+  push:
+    branches: [livemotion]
+    tags: ["v*-lm.*"]
+  pull_request:
+    branches: [livemotion]
+  workflow_dispatch:
+
+concurrency:
+  group: lm-images-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        if: github.event_name != 'pull_request'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Tags
+        id: tags
+        env:
+          IMAGES: "ghcr.io/livemotionch/rustdesk-server"
+        run: |
+          short=${GITHUB_SHA::7}
+          if [[ $GITHUB_REF == refs/tags/v* ]]; then
+            version=${GITHUB_REF_NAME#v}
+            suffixes=":$version"
+            for image in $IMAGES; do
+              if docker buildx imagetools inspect "$image:$version" > /dev/null 2>&1; then
+                echo "::error::$image:$version exists already: a release is never pushed twice; tag a new version"
+                exit 1
+              fi
+            done
+          else
+            version=git-$short
+            suffixes=":git-$short :livemotion"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          i=0
+          for image in $IMAGES; do
+            tags=""
+            for s in $suffixes; do tags="$tags${tags:+,}$image$s"; done
+            echo "tags$i=$tags" >> "$GITHUB_OUTPUT"
+            i=$((i + 1))
+          done
+
+      - name: Build rustdesk-server for the smoke test
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile.livemotion
+          build-args: UNIT_TESTS=0
+          load: true
+          tags: lm-smoke-rustdesk-server:${{ github.sha }}
+          cache-from: type=gha,scope=rustdesk-server
+          cache-to: type=gha,mode=max,scope=rustdesk-server
+
+      - name: Smoke test rustdesk-server
+        env:
+          SMOKE: lm-smoke-rustdesk-server:${{ github.sha }}
+        run: |
+          docker run --rm "$SMOKE" sh -c "ldd /usr/bin/hbbs /usr/bin/hbbr | grep -q \"not found\" && exit 1; hbbr --help > /dev/null"
+
+      - name: Push rustdesk-server
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile.livemotion
+          build-args: UNIT_TESTS=0
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.tags.outputs.tags0 }}
+          labels: |
+            org.opencontainers.image.title=rustdesk-server
+            org.opencontainers.image.description=RustDesk server with Production Hub login, Livemotion's fork
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ steps.tags.outputs.version }}
+            org.opencontainers.image.licenses=AGPL-3.0-only
+          cache-from: type=gha,scope=rustdesk-server
+          provenance: false

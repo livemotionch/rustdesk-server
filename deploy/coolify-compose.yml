@@ -1,0 +1,43 @@
+# Coolify service "rustdesk" (lm-infra docs/rustdesk.md). IMAGE_TAG: git-<sha7> of the livemotion branch.
+services:
+  hbbs:
+    image: ghcr.io/livemotionch/rustdesk-server:${IMAGE_TAG:?}
+    command: ["hbbs", "-r", "rustdesk.livemotion.ch:21117"]
+    restart: unless-stopped
+    environment:
+      - SERVICE_FQDN_HBBS_21114=https://rustdesk.livemotion.ch
+      - HUB_LOGIN=Y
+      - PUBLIC_URL=https://rustdesk.livemotion.ch
+      - HUB_ISSUER=https://hub.livemotion.ch/api/auth
+      - HUB_CLIENT_ID=rustdesk
+      - HUB_CLIENT_SECRET=${HUB_CLIENT_SECRET:?}
+      - HUB_ROLES=admin,employee
+      - SESSION_DAYS=14
+      - SESSION_KEY_FILE=/data/session.key
+      - API_PORT=21114
+    ports:
+      - "21115:21115"
+      - "21116:21116"
+      - "21116:21116/udp"
+    volumes:
+      - rustdesk-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/21114 || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+  hbbr:
+    image: ghcr.io/livemotionch/rustdesk-server:${IMAGE_TAG:?}
+    command: ["hbbr", "-k", "_"]
+    restart: unless-stopped
+    ports:
+      - "21117:21117"
+    volumes:
+      - rustdesk-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/21117 || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+volumes:
+  rustdesk-data:

@@ -1,0 +1,16 @@
+# Livemotion's image: hbbs (with Production Hub login, src/hub_auth.rs) and hbbr.
+FROM rust:1-bookworm AS build
+WORKDIR /src
+COPY . .
+ARG UNIT_TESTS=1
+RUN if [ "$UNIT_TESTS" != 0 ]; then cargo test --release --lib hub_auth; fi \
+ && cargo build --release --bin hbbs --bin hbbr
+
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=build /src/target/release/hbbs /src/target/release/hbbr /usr/bin/
+WORKDIR /data
+# 21115 NAT test, 21116 TCP+UDP rendezvous, 21117 relay, 21118/21119 websockets, 21114 HTTP API
+EXPOSE 21114 21115 21116 21116/udp 21117 21118 21119
+CMD ["hbbs"]
