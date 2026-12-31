@@ -2,12 +2,12 @@
 services:
   hbbs:
     image: ghcr.io/livemotionch/rustdesk-server:${IMAGE_TAG:?}
-    command: ["hbbs", "-r", "rustdesk.livemotion.ch:21117"]
+    command: ["hbbs", "-r", "rustdesk.apps2.livemotion.ch:21117"]
     restart: unless-stopped
     environment:
-      - SERVICE_FQDN_HBBS_21114=https://rustdesk.livemotion.ch
+      - SERVICE_FQDN_HBBS_21114=https://rustdesk.apps2.livemotion.ch
       - HUB_LOGIN=Y
-      - PUBLIC_URL=https://rustdesk.livemotion.ch
+      - PUBLIC_URL=https://rustdesk.apps2.livemotion.ch
       - HUB_ISSUER=https://hub.livemotion.ch/api/auth
       - HUB_CLIENT_ID=rustdesk
       - HUB_CLIENT_SECRET=${HUB_CLIENT_SECRET:?}
