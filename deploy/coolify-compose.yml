@@ -1,16 +1,16 @@
-# Coolify service "rustdesk" (lm-infra docs/rustdesk.md). IMAGE_TAG: git-<sha7> of the livemotion branch.
+# Coolify service "rustdesk" (lm-infra docs/rustdesk.md). The image tag is git-<sha7> of the livemotion branch.
 services:
   hbbs:
-    image: ghcr.io/livemotionch/rustdesk-server:${IMAGE_TAG:?}
+    image: ghcr.io/livemotionch/rustdesk-server:git-a0e46cf
     command: ["hbbs", "-r", "rustdesk.apps2.livemotion.ch:21117"]
     restart: unless-stopped
     environment:
-      - SERVICE_FQDN_HBBS_21114=https://rustdesk.apps2.livemotion.ch
+      - SERVICE_FQDN_HBBS_21114
       - HUB_LOGIN=Y
       - PUBLIC_URL=https://rustdesk.apps2.livemotion.ch
       - HUB_ISSUER=https://hub.livemotion.ch/api/auth
       - HUB_CLIENT_ID=rustdesk
-      - HUB_CLIENT_SECRET=${HUB_CLIENT_SECRET:?}
+      - HUB_CLIENT_SECRET=${HUB_CLIENT_SECRET}
       - HUB_ROLES=admin,employee
       - SESSION_DAYS=14
       - SESSION_KEY_FILE=/data/session.key
@@ -22,12 +22,12 @@ services:
     volumes:
       - rustdesk-data:/data
     healthcheck:
-      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/21114 || exit 1"]
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/21114"]
       interval: 30s
       timeout: 5s
       retries: 3
   hbbr:
-    image: ghcr.io/livemotionch/rustdesk-server:${IMAGE_TAG:?}
+    image: ghcr.io/livemotionch/rustdesk-server:git-a0e46cf
     command: ["hbbr", "-k", "_"]
     restart: unless-stopped
     ports:
@@ -35,7 +35,7 @@ services:
     volumes:
       - rustdesk-data:/data
     healthcheck:
-      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/21117 || exit 1"]
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/21117"]
       interval: 30s
       timeout: 5s
       retries: 3
